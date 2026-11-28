@@ -279,10 +279,12 @@
   }
   const jaNeinPruef = (k, was) => !z[k] ? "Bitte eine der beiden Antworten antippen." : (z[k] === "ja" && !z[k + "Text"].trim() ? (was || "Bitte eintragen, was es war.") : "");
   let fokusNach = "";   // Feld, zu dem die Seite nach einer Fehlermeldung springt
+  const gesehen = n => !!(z.gesehen && z.gesehen[n]);   // Schritt wurde in diesem Bericht schon mit „Weiter“ bestätigt
+  let zurUebersicht = false;   // aus „Alles richtig?“ zu einem Schritt gesprungen: danach wieder dorthin
 
   S.push({
     titel: "Arbeitszeit", kurz: "Arbeitszeit",
-    hilfe: () => z.vomVortag ? "Übernommen vom letzten Bericht. Nur ändern, wenn es an diesem Tag anders war." : "Beginn, Ende und alle Pausen zusammen.",
+    hilfe: () => z.vomVortag && !gesehen(0) ? "Übernommen vom letzten Bericht. Nur ändern, wenn es an diesem Tag anders war." : "Beginn, Ende und alle Pausen zusammen.",
     html: () => `<div class="reihe"><label class="feld"><span>Beginn</span><input type="time" id="f_von" value="${esc(z.von)}"></label>
       <label class="feld"><span>Ende</span><input type="time" id="f_bis" value="${esc(z.bis)}"></label></div>
       <p class="feldname" id="l_pause">Pausen zusammen</p>
@@ -323,9 +325,11 @@
     pruef: () => !B.WETTER.some(w => z.wetter[w[0]]) ? "Bitte mindestens ein Wetter antippen."
       : (!zahlOk(z.t7) || !zahlOk(z.t12) ? "Bitte beide Temperaturen als Zahl eintragen, zum Beispiel 4 oder -2." : ""),
     frage() {
-      if (z.tGefragt || ![z.t7, z.t12].some(v => stdZahl(v) > 45 || stdZahl(v) < -30)) return "";
+      const schief = [["t7", "7 Uhr"], ["t12", "12 Uhr"]].filter(x => stdZahl(z[x[0]]) > 45 || stdZahl(z[x[0]]) < -30);
+      if (z.tGefragt || !schief.length) return "";
       z.tGefragt = true; merke();
-      return "Eine Temperatur sieht nach einem Tippfehler aus. Wenn sie stimmt, nochmal auf „Weiter“ tippen.";
+      fokusNach = "f_" + schief[0][0];
+      return "Die Temperatur um " + schief.map(x => x[1]).join(" und ") + " sieht nach einem Tippfehler aus. Wenn sie stimmt, nochmal auf „Weiter“ tippen.";
     }
   });
 
@@ -371,7 +375,9 @@
 
   S.push({
     titel: "Welche Geräte liefen?", kurz: "Geräte",
-    hilfe: () => z.vomVortag ? "Übernommen vom letzten Bericht, mit den Stunden von dort. Antippen, was dazukam oder wegfiel, und die Stunden prüfen." : "Gerät antippen und seine Stunden eintragen.",
+    hilfe: () => !z.vomVortag || gesehen(4) || !Object.keys(z.geraete).length ? "Gerät antippen und seine Stunden eintragen."
+      : Object.keys(z.geraete).some(g => z.geraete[g] === "") ? "Die Geräte sind vom letzten Bericht übernommen. Bitte ihre Stunden eintragen und antippen, was dazukam oder wegfiel."
+      : "Übernommen vom letzten Bericht, mit den Stunden von dort. Antippen, was dazukam oder wegfiel, und die Stunden prüfen.",
     html: () => `${stamm.geraete.map((g, i) => `<div class="geraet"><button type="button" class="wahl" data-g="${i}" aria-pressed="${g in z.geraete}">${esc(g)}</button>
         <input type="text" inputmode="decimal" id="g_${i}" aria-label="Stunden ${esc(g)}" value="${g in z.geraete && z.geraete[g] !== "" ? esc(B.geraetStd(z, g)) : ""}" placeholder="Std." ${g in z.geraete ? "" : "hidden"} autocomplete="off"></div>`).join("")}
       <label class="feld"><span>Anderes Gerät (Art und Stunden)</span><input type="text" id="f_gf" value="${esc(z.geraetFrei)}" placeholder="z. B. Mobilbagger 4 Std."></label>
@@ -659,9 +665,17 @@
 
   async function tagesseite(rec) {
     const d = ort.datum;
-    if (!rec && !PROBE) { try { rec = await ANNAHME.bericht(ort.code, d); } catch (e) { rec = null; } }
+    const fern = PROBE ? null : fernTage()[d];
+    if (!rec && fern) { try { rec = await ANNAHME.bericht(ort.code, d); } catch (e) { rec = null; } }
     rahmen("tag", B.dmy(d));
     if (pdfAdresse) { URL.revokeObjectURL(pdfAdresse); pdfAdresse = ""; }
+    if (!rec && fern) {   // im Büro liegt ein Bericht eines anderen Geräts, er lässt sich nur gerade nicht holen
+      inhalt.innerHTML = `<p class="tag">${esc(stamm.name)}</p><h1 tabindex="-1">${esc(tagLang(d))}</h1>
+        <p class="status gut">✓ Bericht abgegeben${fern.nummer ? ", Nr. " + esc(fern.nummer) : ""}</p>
+        <p class="leise">Er kam von einem anderen Gerät und lässt sich gerade nicht laden. Bitte mit Netz nochmal öffnen.</p>
+        <a class="knopf neben" href="${adresse()}">Zur Übersicht</a>`;
+      return;
+    }
     if (!rec) {
       const angefangen = LS.lies("btb:" + ort.code + ":e:" + d, null);
       inhalt.innerHTML = `<p class="tag">${esc(stamm.name)}</p><h1 tabindex="-1">${esc(tagLang(d))}</h1>
@@ -727,9 +741,13 @@
       if (feld) { feld.scrollIntoView({ block: "center" }); feld.focus({ preventScroll: true }); }
       return;
     }
-    location.hash = adresse(ort.datum, ort.nr + 1);
+    if (!gesehen(ort.nr)) { (z.gesehen = z.gesehen || {})[ort.nr] = true; merke(); }
+    const ziel = zurUebersicht ? LETZTE : ort.nr + 1;
+    zurUebersicht = false;
+    location.hash = adresse(ort.datum, ziel);
   }
   function zurueck() {
+    zurUebersicht = false;
     location.hash = ort.nr > 0 ? adresse(ort.datum, ort.nr - 1) : adresse();
   }
 
@@ -743,7 +761,7 @@
       ${fehlt.length ? `<div class="hinweis"><strong>Es fehlt noch etwas:</strong>${fehlt.map(i => `<button type="button" class="knopf neben" data-s="${i}">${esc(S[i].kurz)} ergänzen</button>`).join("")}</div>`
         : '<p class="leise">Lies kurz drüber. Nach dem Abgeben ist der Bericht gesperrt.</p>'}
       ${berichtHtml(f, z.sig, z.agJa ? z.agSig : null, true)}<p class="fehler" id="fehler" role="alert"></p>`;
-    inhalt.querySelectorAll("[data-s]").forEach(k => { k.onclick = () => { location.hash = adresse(ort.datum, Number(k.dataset.s)); }; });
+    inhalt.querySelectorAll("[data-s]").forEach(k => { k.onclick = () => { zurUebersicht = true; location.hash = adresse(ort.datum, Number(k.dataset.s)); }; });
   }
 
   // ---------- Abgeben ----------
