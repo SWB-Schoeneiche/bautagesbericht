@@ -107,32 +107,76 @@
   let stamm = null, stammCode = "";
   // Tage, für die bei der Annahme schon ein Bericht liegt (auch von einem anderen Gerät)
   const fernTage = () => LS.lies("btb:" + stammCode + ":tage", {});
-  async function ladeStamm(code) {
-    const k = "btb:" + code + ":stamm";
+  // Fragt die Annahme nach Stammdaten und Tagen der Baustelle und merkt sich beides.
+  // Rückgabe: { stamm, neu } oder { fehler: "unbekannt" } oder null (kein Netz, Annahme gestört).
+  async function holeStamm(code) {
+    const k = "btb:" + code + ":stamm", kt = "btb:" + code + ":tage";
     try {
       const a = await ANNAHME.stammdaten(code);
       if (a && a.ok) {
-        LS.schreib(k, a.baustelle); LS.schreib("btb:" + code + ":tage", a.tage || {});
-        if (!PROBE) await verworfeneAblegen(code, a.tage || {});
-        return { stamm: a.baustelle };
+        const neu = JSON.stringify([LS.lies(k, null), LS.lies(kt, {})]) !== JSON.stringify([a.baustelle, a.tage || {}]);
+        LS.schreib(k, a.baustelle); LS.schreib(kt, a.tage || {});
+        const geaendert = PROBE ? false : await verworfeneAblegen(code, a.tage || {});
+        return { stamm: a.baustelle, neu: neu || geaendert };
       }
       if (a && a.grund === "unbekannt") { LS.weg(k); return { fehler: "unbekannt" }; }
-    } catch (e) { /* kein Netz: weiter mit dem Gemerkten */ }
-    const gemerkt = LS.lies(k, null);
-    return gemerkt ? { stamm: gemerkt } : { fehler: "netz" };
+    } catch (e) { /* kein Netz */ }
+    return null;
+  }
+  // Beim Öffnen: Kennt das Handy die Baustelle schon, steht die Seite sofort da und fragt die Annahme im Hintergrund.
+  // So wartet bei schlechtem Empfang niemand auf die Startseite. Nur beim allerersten Öffnen braucht es Netz.
+  async function ladeStamm(code) {
+    const gemerkt = LS.lies("btb:" + code + ":stamm", null);
+    if (gemerkt && !PROBE) { frische(code); return { stamm: gemerkt }; }
+    return (await holeStamm(code)) || { fehler: "netz" };
+  }
+  function setzeStamm(daten) {
+    stamm = Object.assign({ geraete: E.geraete || [] }, daten);
+    if (!stamm.geraete || !stamm.geraete.length) stamm.geraete = E.geraete || [];
+  }
+  // Auskunft der Annahme nachholen (nach dem Öffnen, beim Zurückkehren zur Seite, wenn wieder Netz da ist).
+  let frischt = false;
+  async function frische(code) {
+    if (frischt || PROBE || !code) return;
+    frischt = true;
+    try {
+      const a = await holeStamm(code);
+      if (!a || code !== (stammCode || code)) return;
+      // Der Link gilt nicht mehr: beim nächsten Seitenwechsel zeigen, nicht mitten im Ausfüllen (die Antworten bleiben gemerkt).
+      if (a.fehler) { if (ansicht !== "formular") { stamm = null; stammCode = ""; zeige(); } return; }
+      if (stammCode === code) setzeStamm(a.stamm);
+      // Neu zeichnen nur, wenn sich etwas geändert hat. Mitten im Ausfüllen nur, wenn für genau diesen Tag
+      // inzwischen ein Bericht bei der Annahme liegt (dann gibt es nur noch die Tagesseite).
+      if (a.neu && stammCode === code && (ansicht !== "formular" || fernTage()[ort.datum])) zeige();
+      sendeAlle();
+    } finally { frischt = false; }
+  }
+  // Legt einen Bericht auf diesem Handy beiseite (nicht gelöscht), damit der Tag hier neu ausgefüllt werden kann.
+  async function beiseite(rec) {
+    const alt = rec.key;
+    rec.key = alt + "|verworfen|" + rec.abgabe;
+    rec.verworfen = true;
+    await DB.legen(rec);
+    await DB.weg(alt);
   }
   // Hat das Büro einen Bericht verworfen (falscher Tag, Testbericht), kennt die Annahme den Tag nicht mehr.
-  // Der Bericht auf diesem Handy wird dann beiseitegelegt (nicht gelöscht), damit der Tag hier neu ausgefüllt werden kann.
-  // Geprüft wird nur mit frischer Auskunft der Annahme und nur für Berichte, die sie schon einmal angenommen hat.
+  // Geprüft wird nur mit frischer Auskunft der Annahme. Rückgabe: ob sich auf diesem Handy etwas geändert hat.
   async function verworfeneAblegen(code, tage) {
+    let geaendert = false;
     for (const rec of await DB.alle()) {
-      if (rec.code !== code || rec.verworfen || rec.abgelehnt || rec.nummer == null || rec.nummer === "" || tage[rec.datum]) continue;
-      const alt = rec.key;
-      rec.key = alt + "|verworfen|" + rec.abgabe;
-      rec.verworfen = true;
-      await DB.legen(rec);
-      await DB.weg(alt);
+      if (rec.code !== code || rec.verworfen || tage[rec.datum]) continue;
+      if (rec.abgelehnt) {
+        // Dieser Bericht war nicht übernommen worden, weil schon der eines anderen Geräts vorlag. Den hat das Büro
+        // verworfen, der Tag ist frei: Jetzt wird dieser hier gesendet („Ruf im Büro an, wenn deiner gelten soll“).
+        rec.abgelehnt = false; rec.gesendet = false; rec.eingang = null;
+        await DB.legen(rec); geaendert = true;
+        continue;
+      }
+      // Nur Berichte, die die Annahme schon einmal angenommen hat (Nummer vergeben): Die sind verworfen.
+      if (rec.nummer == null || rec.nummer === "") continue;
+      await beiseite(rec); geaendert = true;
     }
+    return geaendert;
   }
 
   // ---------- Senden ----------
@@ -140,14 +184,19 @@
   async function sendeAlle() {
     if (sendet) return;
     sendet = true;
-    let neu = false;
+    let neu = false, versucht = false;
     try {
       for (const rec of await DB.alle()) {
         if (rec.gesendet || rec.verworfen) continue;
+        versucht = true;
         try {
           // Schritt 1: Antworten senden, die Annahme vergibt die Berichtsnummer (bei Wiederholung dieselbe).
           if (rec.nummer == null) {
             const a = await ANNAHME.abgabe(rec);
+            // „fehler“ ist eine vorübergehende Störung der Annahme: wie kein Netz, beim nächsten Mal wieder.
+            if (a && a.grund === "fehler") continue;
+            // Das Büro hat genau diesen Bericht verworfen, das Handy hatte die erste Antwort nur nie bekommen.
+            if (a && a.grund === "verworfen") { await beiseite(rec); neu = true; continue; }
             if (!a || !a.ok) { if (a && a.grund !== rec.sendefehler) { rec.sendefehler = a.grund || "fehler"; await DB.legen(rec); neu = true; } continue; }
             rec.eingang = a.eingang || new Date().toISOString();
             rec.sendefehler = "";
@@ -166,11 +215,11 @@
           // Schritt 2: die PDF mit Nummer senden
           const p = await ANNAHME.pdf(rec);
           if (p && p.ok) { rec.gesendet = true; rec.sendefehler = ""; await DB.legen(rec); neu = true; }
-          else if (p && p.grund !== rec.sendefehler) { rec.sendefehler = p.grund || "fehler"; await DB.legen(rec); neu = true; }
+          else if (p && p.grund !== "fehler" && p.grund !== rec.sendefehler) { rec.sendefehler = p.grund || "fehler"; await DB.legen(rec); neu = true; }
         } catch (e) { /* kein Netz: beim nächsten Öffnen wieder */ }
       }
     } finally { sendet = false; }
-    if (neu && ansicht !== "formular") zeige();
+    if ((neu && ansicht !== "formular") || (versucht && ansicht === "tag")) zeige();
   }
 
   // ---------- Antworten (Entwurf) ----------
@@ -182,7 +231,7 @@
     leistungen: [{ was: "", wo: "", menge: "", einheit: "" }], lstGefragt: false,
     beh: "", behText: "", behVon: "", behBis: "", behAng: "", ano: "", anoText: "", vork: "", vorkText: "",
     fotos: 0, fotosGefragt: false, name: LS.lies("btb:name", ""), sig: null, agJa: null, agName: "", agSig: null,
-    vomVortag: false, stdGefragt: false, gstdGefragt: false
+    vomVortag: false, stdGefragt: false, gstdGefragt: false, tGefragt: false, behGefragt: false, nr: 0
   });
   function ladeEntwurf(code, datum) {
     const k = "btb:" + code + ":e:" + datum;
@@ -195,7 +244,8 @@
     if (v) {
       Object.assign(z, { von: v.von, bis: v.bis, pause: v.pause, pers: v.pers, geraeteKeine: !!v.geraeteKeine, vomVortag: true });
       // nur Geräte, die es in der Liste noch gibt: sonst stünde eines im Bericht, das niemand sieht und abwählen kann
-      (v.geraete || []).filter(g => stamm.geraete.indexOf(g) >= 0).forEach(g => { z.geraete[g] = null; });
+      // mit den Stunden von dort; fehlen sie (älterer Stand), bleibt das Feld leer und die Seite fragt danach
+      (v.geraete || []).filter(g => stamm.geraete.indexOf(g) >= 0).forEach(g => { z.geraete[g] = (v.geraeteStd && v.geraeteStd[g]) || ""; });
     }
   }
   let speicherGewarnt = false;
@@ -227,7 +277,8 @@
     $("k_ja").onclick = () => { z[k] = "ja"; merke(); druck($("k_ja"), true); druck($("k_keine"), false); $("k_mehr").hidden = false; $("k_text").focus(); if (danach) danach(); };
     bind("k_text", k + "Text");
   }
-  const jaNeinPruef = k => !z[k] ? "Bitte eine der beiden Antworten antippen." : (z[k] === "ja" && !z[k + "Text"].trim() ? "Bitte eintragen, was es war." : "");
+  const jaNeinPruef = (k, was) => !z[k] ? "Bitte eine der beiden Antworten antippen." : (z[k] === "ja" && !z[k + "Text"].trim() ? (was || "Bitte eintragen, was es war.") : "");
+  let fokusNach = "";   // Feld, zu dem die Seite nach einer Fehlermeldung springt
 
   S.push({
     titel: "Arbeitszeit", kurz: "Arbeitszeit",
@@ -251,7 +302,9 @@
     pruef() {
       const frei = $("f_pfrei");
       if (frei && frei.value.trim() && !/^\d{1,3}$/.test(frei.value.trim())) return "Bitte die Pause in Minuten als Zahl eintragen, zum Beispiel 20.";
-      return !z.von || !z.bis ? "Bitte Beginn und Ende eintragen." : (B.stdJePerson(z) <= 0 ? "Das Ende muss nach dem Beginn liegen, und die Pause muss kürzer sein als die Arbeitszeit." : "");
+      if (!z.von || !z.bis) return "Bitte Beginn und Ende eintragen.";
+      if (z.bis <= z.von) return "Das Ende muss nach dem Beginn liegen.";
+      return B.stdJePerson(z) <= 0 ? "Die Pause ist so lang wie die Arbeitszeit oder länger. Bitte Pause oder Zeiten ändern." : "";
     }
   });
 
@@ -268,7 +321,12 @@
       inhalt.querySelectorAll("[data-vz]").forEach(k => { k.onclick = () => { const s = k.dataset.vz, f = $("f_" + s); f.value = f.value.trim().startsWith("-") ? f.value.trim().slice(1) : "-" + f.value.trim(); z[s] = f.value; merke(); f.focus(); }; });
     },
     pruef: () => !B.WETTER.some(w => z.wetter[w[0]]) ? "Bitte mindestens ein Wetter antippen."
-      : (!zahlOk(z.t7) || !zahlOk(z.t12) ? "Bitte beide Temperaturen als Zahl eintragen, zum Beispiel 4 oder -2." : "")
+      : (!zahlOk(z.t7) || !zahlOk(z.t12) ? "Bitte beide Temperaturen als Zahl eintragen, zum Beispiel 4 oder -2." : ""),
+    frage() {
+      if (z.tGefragt || ![z.t7, z.t12].some(v => stdZahl(v) > 45 || stdZahl(v) < -30)) return "";
+      z.tGefragt = true; merke();
+      return "Eine Temperatur sieht nach einem Tippfehler aus. Wenn sie stimmt, nochmal auf „Weiter“ tippen.";
+    }
   });
 
   S.push({
@@ -291,7 +349,12 @@
       });
     },
     pruef: () => !B.ROLLEN.some(r => z.pers[r[0]] > 0) ? "Mindestens eine Person muss da gewesen sein."
-      : (B.ROLLEN.some(r => z.pers[r[0]] > 0 && stdFalsch(z.std[r[0]])) ? "Bitte die Stunden als Zahl größer 0 eintragen, zum Beispiel 8 oder 7,5." : ""),
+      : (() => {
+        const r = B.ROLLEN.find(x => z.pers[x[0]] > 0 && stdFalsch(z.std[x[0]]));
+        if (!r) return "";
+        fokusNach = "s_" + r[0];
+        return "Bei „" + r[1] + "“ die Stunden bitte als Zahl größer 0 eintragen, zum Beispiel 8 oder 7,5.";
+      })(),
     frage() {
       if (z.stdGefragt || !B.ROLLEN.some(r => z.pers[r[0]] > 0 && stdZahl(B.personStd(z, r[0])) > brutto())) return "";
       z.stdGefragt = true; merke();
@@ -303,14 +366,14 @@
     titel: "Nachunternehmer vor Ort?", kurz: "Nachunternehmer",
     hilfe: () => "Fremde Firmen, die für die SWB gearbeitet haben.",
     html: () => jaNein("nu", "Keine", "Ja", "Firma, Anzahl Personen, Stunden", "z. B. Firma Meier, 2 Personen, je 8 Std."),
-    an() { jaNeinAn("nu"); }, pruef: () => jaNeinPruef("nu")
+    an() { jaNeinAn("nu"); }, pruef: () => jaNeinPruef("nu", "Bitte Firma, Anzahl Personen und Stunden eintragen.")
   });
 
   S.push({
     titel: "Welche Geräte liefen?", kurz: "Geräte",
-    hilfe: () => z.vomVortag ? "Übernommen vom letzten Bericht. Antippen, was dazukam oder wegfiel, und die Stunden prüfen." : "Antippen und die Stunden prüfen.",
+    hilfe: () => z.vomVortag ? "Übernommen vom letzten Bericht, mit den Stunden von dort. Antippen, was dazukam oder wegfiel, und die Stunden prüfen." : "Gerät antippen und seine Stunden eintragen.",
     html: () => `${stamm.geraete.map((g, i) => `<div class="geraet"><button type="button" class="wahl" data-g="${i}" aria-pressed="${g in z.geraete}">${esc(g)}</button>
-        <input type="text" inputmode="decimal" id="g_${i}" aria-label="Stunden ${esc(g)}" value="${g in z.geraete ? esc(B.geraetStd(z, g)) : ""}" ${g in z.geraete ? "" : "hidden"} autocomplete="off"></div>`).join("")}
+        <input type="text" inputmode="decimal" id="g_${i}" aria-label="Stunden ${esc(g)}" value="${g in z.geraete && z.geraete[g] !== "" ? esc(B.geraetStd(z, g)) : ""}" placeholder="Std." ${g in z.geraete ? "" : "hidden"} autocomplete="off"></div>`).join("")}
       <label class="feld"><span>Anderes Gerät (Art und Stunden)</span><input type="text" id="f_gf" value="${esc(z.geraetFrei)}" placeholder="z. B. Mobilbagger 4 Std."></label>
       <button type="button" class="wahl" id="g_keine" aria-pressed="${z.geraeteKeine}">Keine Geräte</button>`,
     an() {
@@ -318,16 +381,22 @@
         const k = inhalt.querySelector(`[data-g="${i}"]`), f = $("g_" + i);
         k.onclick = () => {
           if (g in z.geraete) { delete z.geraete[g]; f.hidden = true; }
-          else { z.geraete[g] = null; f.value = B.geraetStd(z, g); f.hidden = false; z.geraeteKeine = false; druck($("g_keine"), false); }
+          else { z.geraete[g] = ""; f.value = ""; f.hidden = false; z.geraeteKeine = false; druck($("g_keine"), false); }
           druck(k, g in z.geraete); merke();
+          if (g in z.geraete) f.focus();   // ein neues Gerät hat noch keine Stunden: gleich danach fragen
         };
-        f.oninput = () => { z.geraete[g] = f.value.trim() === B.komma(B.stdJePerson(z)) ? null : f.value; merke(); };
+        f.oninput = () => { z.geraete[g] = f.value.trim(); merke(); };
       });
       bind("f_gf", "geraetFrei", () => { if (z.geraetFrei.trim()) { z.geraeteKeine = false; druck($("g_keine"), false); } });
       $("g_keine").onclick = () => { z.geraeteKeine = true; z.geraete = {}; z.geraetFrei = ""; merke(); weiter(); };
     },
     pruef: () => !z.geraeteKeine && !Object.keys(z.geraete).length && !z.geraetFrei.trim() ? "Bitte Geräte antippen oder „Keine Geräte“."
-      : (Object.keys(z.geraete).some(g => stdFalsch(z.geraete[g])) ? "Bitte die Stunden als Zahl größer 0 eintragen, zum Beispiel 8 oder 3,5." : ""),
+      : (() => {
+        const g = Object.keys(z.geraete).find(x => stdFalsch(z.geraete[x]));
+        if (g == null) return "";
+        fokusNach = "g_" + stamm.geraete.indexOf(g);
+        return "Bei „" + g + "“ fehlen die Stunden. Bitte als Zahl größer 0 eintragen, zum Beispiel 8 oder 3,5.";
+      })(),
     frage() {
       if (z.gstdGefragt || !Object.keys(z.geraete).some(g => stdZahl(B.geraetStd(z, g)) > brutto())) return "";
       z.gstdGefragt = true; merke();
@@ -339,7 +408,7 @@
     titel: "Lieferungen und Material?", kurz: "Lieferungen",
     hilfe: () => "Was kam an oder wurde abgeholt, was wurde abgefahren?",
     html: () => jaNein("lief", "Keine", "Ja", "Lieferant, Material, Menge, Lieferschein-Nr.", "z. B. GRAF: 12 t RC 0/32, Lieferschein 48812"),
-    an() { jaNeinAn("lief"); }, pruef: () => jaNeinPruef("lief")
+    an() { jaNeinAn("lief"); }, pruef: () => jaNeinPruef("lief", "Bitte eintragen, was geliefert, abgeholt oder abgefahren wurde.")
   });
 
   S.push({
@@ -402,7 +471,12 @@
       bind("f_bv", "behVon"); bind("f_bb", "behBis");
       inhalt.querySelectorAll("[data-a]").forEach(k => { k.onclick = () => { z.behAng = k.dataset.a; merke(); inhalt.querySelectorAll("[data-a]").forEach(x => druck(x, x === k)); $("h_beh").hidden = z.behAng !== "nein"; }; });
     },
-    pruef: () => jaNeinPruef("beh") || (z.beh !== "ja" ? "" : (!z.behVon || !z.behBis ? "Bitte eintragen, von wann bis wann." : z.behBis <= z.behVon ? "Das Ende der Behinderung muss nach ihrem Beginn liegen." : (!z.behAng ? "Bitte antippen, ob der Auftraggeber schriftlich Bescheid weiß." : "")))
+    pruef: () => jaNeinPruef("beh") || (z.beh !== "ja" ? "" : (!z.behVon || !z.behBis ? "Bitte eintragen, von wann bis wann." : z.behBis <= z.behVon ? "Das Ende der Behinderung muss nach ihrem Beginn liegen." : (!z.behAng ? "Bitte antippen, ob der Auftraggeber schriftlich Bescheid weiß." : ""))),
+    frage() {
+      if (z.beh !== "ja" || z.behGefragt || (z.behVon >= z.von && z.behBis <= z.bis)) return "";
+      z.behGefragt = true; merke();
+      return "Die Behinderung liegt außerhalb der Arbeitszeit (" + z.von + " bis " + z.bis + " Uhr). Wenn es stimmt, nochmal auf „Weiter“ tippen.";
+    }
   });
 
   S.push({
@@ -543,7 +617,7 @@
       ${DB.fluechtig ? '<div class="hinweis">Dieses Handy kann Berichte nicht dauerhaft speichern (privates Fenster?). Bitte die Seite im normalen Browser öffnen.</div>' : ""}
       <section class="karte" aria-labelledby="h_heute"><p class="tag" id="h_heute">Heute · ${esc(tagLang(h))}</p>
       ${(rec || fern[h]) ? `<p class="status gut">✓ Bericht abgegeben um ${uhrzeit((rec || fern[h]).abgabe)} Uhr</p><a class="knopf neben" href="${adresse(h)}">Bericht ansehen</a>`
-        : `<p class="status offen">Noch kein Bericht</p><a class="knopf haupt" href="${adresse(h, 0)}">${entwurf ? "Bericht weiter ausfüllen" : "Bericht ausfüllen"}</a>`}
+        : `<p class="status offen">Noch kein Bericht</p><a class="knopf haupt" href="${adresse(h, entwurf ? entwurf.nr || 0 : 0)}">${entwurf ? "Bericht weiter ausfüllen" : "Bericht ausfüllen"}</a>`}
       </section>
       ${offen ? `<div class="hinweis"><strong>${offen === 1 ? "Ein Bericht ist" : offen + " Berichte sind"} noch nicht im Büro.</strong> Die Seite sendet von selbst, sobald sie mit Netz geöffnet ist.
         <button type="button" class="knopf neben" id="jetzt">Jetzt senden</button></div>` : ""}
@@ -589,10 +663,11 @@
     rahmen("tag", B.dmy(d));
     if (pdfAdresse) { URL.revokeObjectURL(pdfAdresse); pdfAdresse = ""; }
     if (!rec) {
+      const angefangen = LS.lies("btb:" + ort.code + ":e:" + d, null);
       inhalt.innerHTML = `<p class="tag">${esc(stamm.name)}</p><h1 tabindex="-1">${esc(tagLang(d))}</h1>
-        <p class="status offen">Für diesen Tag gibt es keinen Bericht.</p>
+        <p class="status offen">${angefangen ? "Der Bericht für diesen Tag ist angefangen, aber noch nicht abgegeben." : "Für diesen Tag gibt es keinen Bericht."}</p>
         ${(await DB.alle()).some(r => r.verworfen && r.code === ort.code && r.datum === d) ? '<div class="hinweis">Das Büro hat den früheren Bericht für diesen Tag verworfen. Du kannst ihn neu ausfüllen.</div>' : ""}
-        <a class="knopf haupt" href="${adresse(d, 0)}">${d === heute() ? "Bericht ausfüllen" : "Bericht nachtragen"}</a>
+        <a class="knopf haupt" href="${adresse(d, angefangen ? angefangen.nr || 0 : 0)}">${angefangen ? "Bericht weiter ausfüllen" : d === heute() ? "Bericht ausfüllen" : "Bericht nachtragen"}</a>
         <a class="knopf neben" href="${adresse()}">Zur Übersicht</a>`;
       return;
     }
@@ -603,11 +678,12 @@
       : rec.abgelehnt ? "Für diesen Tag lag im Büro schon ein Bericht von einem anderen Gerät vor. Dieser hier wurde nicht übernommen. Ruf im Büro an, wenn deiner gelten soll."
       : rec.gesendet ? (PROBE ? "Probe: Der Bericht wurde nicht ans Büro gesendet." : "Im Büro angekommen um " + uhrzeit(rec.eingang) + " Uhr.")
       : rec.sendefehler ? "Das Büro hat den Bericht nicht angenommen (Grund: " + rec.sendefehler + "). Bitte im Büro anrufen. Der Bericht bleibt auf diesem Handy."
+      : sendet ? "Wird gerade ans Büro gesendet …"
       : "Noch nicht im Büro. Die Seite sendet von selbst, sobald sie mit Netz geöffnet ist.";
     inhalt.innerHTML = `<p class="tag">${esc(stamm.name)}${rec.nummer ? " · Bericht Nr. " + esc(rec.nummer) : ""}</p><h1 tabindex="-1">Bericht ${esc(tagLang(d))}</h1>
       <div class="karte"><p class="status gut">✓ Abgegeben am ${esc(B.dmy(iso(new Date(rec.abgabe))))} um ${uhrzeit(rec.abgabe)} Uhr${nachtrag ? " (nachgetragen)" : ""}</p>
       <p class="${stoert ? "offen" : "leise"}">${esc(stand)}</p>
-      ${!rec.fern && !rec.gesendet ? '<button type="button" class="knopf neben" id="jetzt">Jetzt senden</button>' : ""}
+      ${!rec.fern && !rec.gesendet && !sendet ? '<button type="button" class="knopf neben" id="jetzt">Jetzt senden</button>' : ""}
       <p class="leise">Der Bericht ist gesperrt. Stimmt etwas nicht, ruf im Büro an.</p></div>
       ${pdfAdresse ? `<a class="knopf haupt" href="${pdfAdresse}" download="${esc(rec.datei || B.dateiname(stamm, d))}">PDF herunterladen</a>` : ""}
       ${berichtHtml(rec.felder, rec.sig, rec.agSig, false)}
@@ -623,6 +699,7 @@
     const nr = ort.nr;
     if (letzterSchritt !== ort.datum + "/" + nr) { letzterSchritt = ort.datum + "/" + nr; sperreBis = Date.now() + 400; }
     rahmen("formular", B.dmy(ort.datum));
+    if (z && z.nr !== nr) { z.nr = nr; LS.schreib(zSchluessel, z); }   // beim Wiederkommen dort weitermachen
     $("balken").style.width = Math.round((nr + 1) / (LETZTE + 1) * 100) + "%";
     $("schritt").textContent = (ort.datum === heute() ? "Bericht für heute, " : "Nachtrag für ") + tagLang(ort.datum) + " · Schritt " + (nr + 1) + " von " + (LETZTE + 1);
     const w = $("weiter");
@@ -642,8 +719,14 @@
   function weiter() {
     if (ort.nr >= LETZTE) { abgeben(); return; }
     const s = S[ort.nr];
+    fokusNach = "";
     const f = s.pruef() || (s.frage ? s.frage() : "");
-    if (f) { fehler(f); return; }
+    if (f) {
+      fehler(f);
+      const feld = fokusNach && $(fokusNach);   // zur Zeile, um die es geht, statt nur zur Meldung
+      if (feld) { feld.scrollIntoView({ block: "center" }); feld.focus({ preventScroll: true }); }
+      return;
+    }
     location.hash = adresse(ort.datum, ort.nr + 1);
   }
   function zurueck() {
@@ -707,7 +790,8 @@
         geheim: btoa(String.fromCharCode.apply(null, zufall)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, ""),
         felder: f, sig, agSig, pdf: erg.bytes.buffer.slice(erg.bytes.byteOffset, erg.bytes.byteOffset + erg.bytes.byteLength), gesendet: false, eingang: null });
       if (ort.datum === heute() || !LS.lies("btb:" + ort.code + ":vortag", null)) {
-        LS.schreib("btb:" + ort.code + ":vortag", { von: z.von, bis: z.bis, pause: z.pause, pers: z.pers, geraete: Object.keys(z.geraete), geraeteKeine: z.geraeteKeine });
+        LS.schreib("btb:" + ort.code + ":vortag", { von: z.von, bis: z.bis, pause: z.pause, pers: z.pers, geraete: Object.keys(z.geraete), geraeteKeine: z.geraeteKeine,
+          geraeteStd: Object.keys(z.geraete).reduce((m, g) => { m[g] = B.geraetStd(z, g); return m; }, {}) });
       }
       LS.weg(zSchluessel);
       z = null; zSchluessel = "";
@@ -742,8 +826,7 @@
         else meldung("Keine Verbindung", "Beim ersten Öffnen braucht die Seite einmal Netz. Bitte später nochmal versuchen.");
         return;
       }
-      stamm = Object.assign({ geraete: E.geraete || [] }, a.stamm);
-      if (!stamm.geraete || !stamm.geraete.length) stamm.geraete = E.geraete || [];
+      setzeStamm(a.stamm);
       stammCode = code;
     }
     // nur echte Tage: der 31.02. würde sonst als 3. März gerechnet und mit falschem Wochentag gedruckt
@@ -773,8 +856,10 @@
   }, true);
   inhalt.addEventListener("input", () => { const f = $("fehler"); if (f) f.textContent = ""; }, true);
   window.addEventListener("hashchange", zeige);
-  window.addEventListener("online", sendeAlle);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) sendeAlle(); });
+  // Wieder Netz oder zurück auf der Seite: senden und die Auskunft der Annahme nachholen
+  // (verworfene Tage, Berichte anderer Geräte), auch wenn die Seite lange offen im Hintergrund lag.
+  window.addEventListener("online", () => { sendeAlle(); frische(stammCode); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { sendeAlle(); frische(stammCode); } });
   zeige().then(sendeAlle);
   window.addEventListener("load", () => {
     // Den Browser bitten, die Daten dieser Seite nicht von selbst wegzuräumen (nicht gesendete Berichte).

@@ -4,7 +4,7 @@
    wird nur aus dem Speicher dieser Fassung, nie ein neues Teil neben einem alten.
    WICHTIG: Bei jeder Änderung an einer Datei in diesem Ordner die FASSUNG hochzählen.
    Erst dann holt das Handy die neue Seite; app.js lädt danach einmal neu. */
-const FASSUNG = "btb-646687d7736b";
+const FASSUNG = "btb-3b2eb23905a0";
 const DATEIEN = ["./", "index.html", "app.js", "bericht.js", "einstellungen.js", "pdf-lib.min.js", "vorlage.pdf",
   "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 
