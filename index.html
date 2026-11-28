@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bautagesbericht · SWB Schöneicher Wegebau</title>
+<meta name="description" content="Bautagesbericht der SWB Schöneicher Wegebau GmbH: Der Vorarbeiter füllt den Bericht für seine Baustelle am Handy aus.">
+<meta name="theme-color" content="#141416">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+/* Immer dunkel (SWB-Regel für eigene Anwendungen). Für die Baustelle gebaut:
+   große Tippflächen für Handschuhe, kräftige Ränder und heller Text für Sonne. */
+:root{
+  --bg:#141416; --flaeche:#232326; --flaeche2:#2E2E33; --rand:#6A6A75; --rand-leise:#4A4A52;
+  --text:#F2F2F7; --leise:#C6C6D0; --akzent:#5CB8FF; --gruen:#58B947; --gruen-dunkel:#1D2E1A;
+  --ok:#4AD968; --warn:#FEDF43; --fehler:#FF8A8D;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html{scrollbar-gutter:stable;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:18px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+[hidden]{display:none!important}
+.app{max-width:560px;margin:0 auto;padding:0 max(16px,env(safe-area-inset-right,0px)) 150px max(16px,env(safe-area-inset-left,0px))}
+header{display:flex;align-items:center;gap:10px;min-height:56px;padding-top:env(safe-area-inset-top,0px)}
+.marke{font-weight:700;font-size:16px;letter-spacing:.05em;text-transform:uppercase;color:var(--gruen);text-decoration:none;padding:14px 0}
+.probe{margin-left:auto;font-size:14px;font-weight:700;color:var(--warn);border:2px solid var(--warn);border-radius:99px;padding:2px 12px}
+.balken{height:8px;background:var(--flaeche2);border-radius:4px;overflow:hidden}
+.balken i{display:block;height:100%;background:var(--gruen)}
+.schritt{margin:6px 0 0;font-size:16px;color:var(--leise);font-variant-numeric:tabular-nums}
+main{padding-top:14px}
+h1{font-size:28px;line-height:1.15;margin:0 0 8px;font-weight:700;outline:none}
+h2{font-size:20px;margin:26px 0 10px}
+p{margin:0 0 14px}
+.leise{color:var(--leise)}
+.tag{font-size:16px;color:var(--leise);margin:0 0 4px}
+.karte{background:var(--flaeche);border:2px solid var(--rand-leise);border-radius:14px;padding:16px;margin:0 0 14px}
+.karte p:last-child{margin-bottom:0}
+fieldset.karte{min-width:0}
+legend{font-weight:700;padding:0 6px}
+
+.knopf{display:flex;align-items:center;justify-content:center;width:100%;min-height:62px;padding:8px 20px;border-radius:14px;
+  font:inherit;font-size:20px;font-weight:700;text-align:center;text-decoration:none;cursor:pointer;border:2px solid transparent;margin:0 0 12px}
+.haupt{background:var(--gruen);color:#0B1608}
+.neben{background:var(--flaeche2);color:var(--text);border-color:var(--rand)}
+.knopf:disabled{opacity:.5}
+.klein{font:inherit;font-size:17px;color:var(--akzent);background:none;border:0;min-height:48px;padding:8px 4px;cursor:pointer;text-decoration:underline}
+
+.wahl{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:66px;padding:10px 14px;
+  font:inherit;font-size:19px;font-weight:600;color:var(--text);text-align:center;background:var(--flaeche);
+  border:2px solid var(--rand);border-radius:14px;cursor:pointer}
+.wahl[aria-pressed=true]{border-color:var(--gruen);background:var(--gruen-dunkel);box-shadow:inset 0 0 0 2px var(--gruen)}
+.wahl[aria-pressed=true]::before{content:"✓";color:var(--ok);font-weight:700}
+.reihe{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 14px}
+.reihe>*{min-width:0}
+.kacheln{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 18px}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 14px}
+.chips .wahl{width:auto;min-height:56px;min-width:64px;padding:8px 16px;font-size:18px}
+
+.feld{display:block;margin:0 0 14px}
+.feld>span,.feldname{display:block;font-size:17px;font-weight:600;color:var(--leise);margin:0 0 6px}
+input[type=text],input[type=time],textarea{width:100%;min-height:58px;padding:12px 14px;font:inherit;font-size:19px;color:var(--text);
+  background:#1B1B1E;border:2px solid var(--rand);border-radius:12px}
+textarea{resize:vertical;line-height:1.4}
+::placeholder{color:#9A9AA6;opacity:1}
+:focus-visible{outline:3px solid var(--akzent);outline-offset:2px}
+.ergebnis{font-size:22px;font-weight:700;margin:4px 0 14px}
+.diktat{font-size:16px;color:var(--leise);margin:-4px 0 14px}
+
+.zaehler{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px}
+.zaehler .steuer{display:flex;align-items:center;gap:10px}
+.rund{width:58px;height:58px;border-radius:50%;border:2px solid var(--rand);background:var(--flaeche2);color:var(--text);font:inherit;font-size:28px;font-weight:700;line-height:1;cursor:pointer}
+.zahl{min-width:44px;text-align:center;font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+.std{grid-column:1/-1;display:flex;align-items:center;gap:10px;font-size:17px;color:var(--leise);margin-top:10px}
+.std input{width:110px}
+.geraet{display:grid;grid-template-columns:1fr 104px;gap:10px;margin:0 0 10px}
+.geraet .wahl{justify-content:flex-start;text-align:left}
+.geraet:has(input[hidden]) .wahl{grid-column:1/-1}
+.temp{display:grid;grid-template-columns:1fr 62px;gap:8px}
+.temp .rund{width:62px;height:58px;border-radius:12px;font-size:22px}
+
+.hinweis{border-left:6px solid var(--warn);background:#2C2A1A;border-radius:0 12px 12px 0;padding:12px 14px;margin:0 0 14px}
+.hinweis.info{border-color:var(--akzent);background:#1A2530}
+.fehler{color:var(--fehler);font-size:18px;font-weight:700;min-height:1.5em;margin:10px 0 0}
+canvas.sig{display:block;width:100%;height:190px;background:#F7F7F2;border:2px solid var(--rand);border-radius:12px;touch-action:none}
+
+.tage{list-style:none;margin:0;padding:0}
+.tage a{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:60px;padding:10px 14px;margin:0 0 8px;
+  background:var(--flaeche);border:2px solid var(--rand-leise);border-radius:12px;color:var(--text);text-decoration:none}
+.gut{color:var(--ok);font-weight:700}
+.offen{color:var(--warn);font-weight:700}
+.status{font-size:20px;font-weight:700;margin:0 0 6px}
+.bericht{margin:0 0 18px}
+.bericht>div{padding:12px 0;border-bottom:2px solid var(--flaeche2)}
+.bericht dt{font-size:16px;font-weight:600;color:var(--leise)}
+.bericht dd{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.bericht img{display:block;max-width:260px;width:100%;background:#F7F7F2;border-radius:8px;margin-top:6px}
+.bericht .klein{padding-left:0}
+
+footer{position:fixed;left:0;right:0;bottom:0;background:linear-gradient(transparent,var(--bg) 28%);
+  padding:26px max(16px,env(safe-area-inset-right,0px)) calc(12px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+footer .innen{max-width:528px;margin:0 auto;display:grid;grid-template-columns:auto 1fr;gap:12px}
+footer .knopf{margin:0}
+footer .neben{width:auto;padding:8px 22px}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <a class="marke" id="heim" href="#">SWB · Bautagesbericht</a>
+    <span class="probe" id="probe" hidden>Probe</span>
+  </header>
+  <div id="fortschritt" hidden>
+    <div class="balken" aria-hidden="true"><i id="balken"></i></div>
+    <p class="schritt" id="schritt"></p>
+  </div>
+  <main id="inhalt"><p class="leise">Wird geladen …</p></main>
+</div>
+<footer id="fuss" hidden>
+  <div class="innen">
+    <button class="knopf neben" id="zurueck" type="button">Zurück</button>
+    <button class="knopf haupt" id="weiter" type="button">Weiter</button>
+  </div>
+</footer>
+<noscript><p style="padding:16px">Diese Seite braucht JavaScript. Bitte im Browser einschalten.</p></noscript>
+<script src="einstellungen.js" defer></script>
+<script src="bericht.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>
